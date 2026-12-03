@@ -23,6 +23,17 @@ SISTEMA = sys.platform  # "win32", "darwin" ou "linux"
 SEM_AUDIO = "(sem áudio)"
 
 
+def achar_ffmpeg():
+    """Usa o ffmpeg embutido no .exe (se houver); senão, o do PATH."""
+    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    nome = "ffmpeg.exe" if SISTEMA == "win32" else "ffmpeg"
+    local = os.path.join(base, nome)
+    return local if os.path.exists(local) else (shutil.which("ffmpeg") or "ffmpeg")
+
+
+FFMPEG = achar_ffmpeg()
+
+
 # ---------------------------------------------------------------- FFmpeg ----
 
 def listar_dispositivos_audio():
@@ -30,7 +41,7 @@ def listar_dispositivos_audio():
     try:
         if SISTEMA == "win32":
             r = subprocess.run(
-                ["ffmpeg", "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+                [FFMPEG, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
                 capture_output=True, text=True, encoding="utf-8", errors="ignore",
                 creationflags=subprocess.CREATE_NO_WINDOW,
             )
@@ -38,7 +49,7 @@ def listar_dispositivos_audio():
             return nomes
         if SISTEMA == "darwin":
             r = subprocess.run(
-                ["ffmpeg", "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+                [FFMPEG, "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
                 capture_output=True, text=True, errors="ignore",
             )
             parte = r.stderr.split("audio devices:")[-1]
@@ -50,7 +61,7 @@ def listar_dispositivos_audio():
 
 
 def montar_comando(arquivo, audio, fps=30):
-    cmd = ["ffmpeg", "-hide_banner", "-y"]
+    cmd = [FFMPEG, "-hide_banner", "-y"]
     if SISTEMA == "win32":
         cmd += ["-f", "gdigrab", "-framerate", str(fps), "-i", "desktop"]
         if audio != SEM_AUDIO:
@@ -127,7 +138,7 @@ class GravadorApp:
 
         root.protocol("WM_DELETE_WINDOW", self.fechar)
 
-        if not shutil.which("ffmpeg"):
+        if not (os.path.exists(FFMPEG) or shutil.which(FFMPEG)):
             messagebox.showerror("FFmpeg não encontrado",
                                  "Instale o FFmpeg e deixe o comando 'ffmpeg' disponível no PATH.")
         self.carregar_audios()
