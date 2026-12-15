@@ -34,6 +34,59 @@ def achar_ffmpeg():
 FFMPEG = achar_ffmpeg()
 
 
+# ----------------------------------------------------------------- Telas ----
+
+TODAS_TELAS = "Todas as telas"
+
+
+def listar_telas():
+    """Retorna {nome: (x, y, largura, altura)} de cada monitor. None = todas as telas."""
+    telas = {}
+    try:
+        if SISTEMA == "win32":
+            import ctypes
+            from ctypes import wintypes
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)   # coordenadas em pixels reais
+            except Exception:
+                ctypes.windll.user32.SetProcessDPIAware()
+
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                            ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+            monitores = []
+            Callback = ctypes.WINFUNCTYPE(ctypes.c_int, wintypes.HMONITOR, wintypes.HDC,
+                                          ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+            def cb(hmon, hdc, rect, data):
+                info = MONITORINFO()
+                info.cbSize = ctypes.sizeof(MONITORINFO)
+                ctypes.windll.user32.GetMonitorInfoW(hmon, ctypes.byref(info))
+                r = info.rcMonitor
+                monitores.append((r.left, r.top, r.right - r.left, r.bottom - r.top, info.dwFlags & 1))
+                return 1
+
+            ctypes.windll.user32.EnumDisplayMonitors(None, None, Callback(cb), 0)
+            for i, (x, y, w, h, principal) in enumerate(monitores, 1):
+                nome = f"Tela {i} ({w}x{h})" + (" - principal" if principal else "")
+                telas[nome] = (x, y, w, h)
+        elif SISTEMA == "darwin":
+            r = subprocess.run([FFMPEG, "-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+                               capture_output=True, text=True, errors="ignore")
+            video = r.stderr.split("audio devices:")[0]
+            for idx, n in re.findall(r"\[(\d+)\] Capture screen (\d+)", video):
+                telas[f"Tela {int(n) + 1}"] = idx
+        else:
+            r = subprocess.run(["xrandr", "--listmonitors"], capture_output=True, text=True)
+            for i, (w, h, x, y) in enumerate(re.findall(r"(\d+)/\d+x(\d+)/\d+\+(\d+)\+(\d+)", r.stdout), 1):
+                telas[f"Tela {i} ({w}x{h})"] = (int(x), int(y), int(w), int(h))
+    except Exception:
+        pass
+    telas[TODAS_TELAS] = None
+    return telas
+
+
 # ---------------------------------------------------------------- FFmpeg ----
 
 def listar_dispositivos_audio():
@@ -60,19 +113,28 @@ def listar_dispositivos_audio():
         return []
 
 
-def montar_comando(arquivo, audio, fps=30):
+def montar_comando(arquivo, audio, tela=None, fps=30):
     cmd = [FFMPEG, "-hide_banner", "-y"]
     if SISTEMA == "win32":
-        cmd += ["-f", "gdigrab", "-framerate", str(fps), "-i", "desktop"]
+        cmd += ["-f", "gdigrab", "-framerate", str(fps)]
+        if tela:
+            x, y, w, h = tela
+            cmd += ["-offset_x", str(x), "-offset_y", str(y), "-video_size", f"{w}x{h}"]
+        cmd += ["-i", "desktop"]
         if audio != SEM_AUDIO:
             cmd += ["-f", "dshow", "-i", f"audio={audio}"]
     elif SISTEMA == "darwin":
         idx_audio = audio.split("]")[0] if audio != SEM_AUDIO else "none"
         cmd += ["-f", "avfoundation", "-framerate", str(fps),
-                "-capture_cursor", "1", "-i", f"1:{idx_audio}"]
+                "-capture_cursor", "1", "-i", f"{tela or 1}:{idx_audio}"]
     else:
         display = os.environ.get("DISPLAY", ":0")
-        cmd += ["-f", "x11grab", "-framerate", str(fps), "-i", display]
+        cmd += ["-f", "x11grab", "-framerate", str(fps)]
+        if tela:
+            x, y, w, h = tela
+            cmd += ["-video_size", f"{w}x{h}", "-i", f"{display}+{x},{y}"]
+        else:
+            cmd += ["-i", display]
         if audio != SEM_AUDIO:
             cmd += ["-f", "pulse", "-i", audio]
     cmd += ["-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
@@ -112,17 +174,24 @@ class GravadorApp:
         self.combo_audio.grid(row=1, column=1, columnspan=2, **pad)
         tk.Button(root, text="↻", command=self.carregar_audios).grid(row=1, column=3, **pad)
 
+        # Tela
+        tk.Label(root, text="Tela:").grid(row=2, column=0, sticky="w", **pad)
+        self.tela = tk.StringVar()
+        self.combo_tela = ttk.Combobox(root, textvariable=self.tela, width=37, state="readonly")
+        self.combo_tela.grid(row=2, column=1, columnspan=2, **pad)
+        tk.Button(root, text="↻", command=self.carregar_telas).grid(row=2, column=3, **pad)
+
         # Agendamento
-        tk.Label(root, text="Início (HH:MM):").grid(row=2, column=0, sticky="w", **pad)
+        tk.Label(root, text="Início (HH:MM):").grid(row=3, column=0, sticky="w", **pad)
         self.hora_inicio = tk.StringVar(value="09:00")
-        tk.Entry(root, textvariable=self.hora_inicio, width=8).grid(row=2, column=1, sticky="w", **pad)
-        tk.Label(root, text="Fim (HH:MM):").grid(row=3, column=0, sticky="w", **pad)
+        tk.Entry(root, textvariable=self.hora_inicio, width=8).grid(row=3, column=1, sticky="w", **pad)
+        tk.Label(root, text="Fim (HH:MM):").grid(row=4, column=0, sticky="w", **pad)
         self.hora_fim = tk.StringVar(value="11:00")
-        tk.Entry(root, textvariable=self.hora_fim, width=8).grid(row=3, column=1, sticky="w", **pad)
+        tk.Entry(root, textvariable=self.hora_fim, width=8).grid(row=4, column=1, sticky="w", **pad)
 
         # Botões
         botoes = tk.Frame(root)
-        botoes.grid(row=4, column=0, columnspan=4, pady=8)
+        botoes.grid(row=5, column=0, columnspan=4, pady=8)
         self.bt_agendar = tk.Button(botoes, text="⏰ Agendar", width=12, command=self.agendar)
         self.bt_agendar.pack(side="left", padx=4)
         self.bt_gravar = tk.Button(botoes, text="● Gravar agora", width=12, fg="red", command=self.gravar_agora)
@@ -132,9 +201,9 @@ class GravadorApp:
 
         # Timer e status
         self.timer = tk.Label(root, text="00:00:00", font=("Consolas", 32, "bold"))
-        self.timer.grid(row=5, column=0, columnspan=4)
+        self.timer.grid(row=6, column=0, columnspan=4)
         self.status = tk.Label(root, text="Pronto.", fg="gray")
-        self.status.grid(row=6, column=0, columnspan=4, pady=(0, 10))
+        self.status.grid(row=7, column=0, columnspan=4, pady=(0, 10))
 
         root.protocol("WM_DELETE_WINDOW", self.fechar)
 
@@ -142,6 +211,7 @@ class GravadorApp:
             messagebox.showerror("FFmpeg não encontrado",
                                  "Instale o FFmpeg e deixe o comando 'ffmpeg' disponível no PATH.")
         self.carregar_audios()
+        self.carregar_telas()
         self.tick()
 
     # ----------------------------------------------------------- interface --
@@ -155,6 +225,11 @@ class GravadorApp:
         opcoes = listar_dispositivos_audio() + [SEM_AUDIO]
         self.combo_audio["values"] = opcoes
         self.audio.set(opcoes[0])
+
+    def carregar_telas(self):
+        self.telas = listar_telas()
+        self.combo_tela["values"] = list(self.telas)
+        self.tela.set(next(iter(self.telas)))
 
     def ler_hora(self, texto):
         h, m = texto.strip().split(":")
@@ -190,7 +265,7 @@ class GravadorApp:
         pasta = self.pasta.get()
         os.makedirs(pasta, exist_ok=True)
         self.arquivo_atual = os.path.join(pasta, f"gravacao_{datetime.now():%Y-%m-%d_%H-%M-%S}.mp4")
-        cmd = montar_comando(self.arquivo_atual, self.audio.get())
+        cmd = montar_comando(self.arquivo_atual, self.audio.get(), self.telas.get(self.tela.get()))
         kwargs = {"stdin": subprocess.PIPE, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
         if SISTEMA == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
